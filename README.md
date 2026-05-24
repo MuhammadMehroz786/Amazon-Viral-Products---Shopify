@@ -38,10 +38,8 @@ These are intentional v1 scoping decisions — track for v2:
 
 - **No TLS in the nginx example.** Basic Auth over plain HTTP exposes credentials on the wire. Run `sudo certbot --nginx -d automation.example.com` after deploy to add Let's Encrypt TLS, and replace `listen 80` with `listen 443 ssl` + a redirect from 80.
 - **No automated DB backup retention.** `make backup-db` creates a daily backup but doesn't prune old ones. Add `find data/backups -name "data-*.db" -mtime +14 -delete` to a daily cron alongside the backup command.
-- **APScheduler in-memory job store.** Job state is rebuilt from `settings.schedule_cron` on every process start, which is correct but means there's no persistent record of last-fired time across restarts.
-- **No partial-publish rollback on Shopify.** If `productCreate` succeeds but a later mutation fails, the product is left ACTIVE in a broken state. The orchestrator records the failure in `run_events` for manual cleanup. See `pipeline/shopify_publisher.py:publish()` for the note.
-- **No inventory sync after import.** Variants are created with `DEFAULT_INVENTORY` (default 100) and never updated from Amazon stock changes.
-- **Variant cap of 100 is silent.** Amazon products with >100 variants are truncated without a logged warning. Will need a callback or warning-return from the publisher to surface this.
+- **APScheduler in-memory job store.** Job state is rebuilt from `settings.schedule_cron` on every process start, which is correct but means there's no persistent record of last-fired time across restarts. `misfire_grace_time` is now 1 hour, so a restart within an hour of the scheduled time still fires the job instead of silently skipping it.
+- **No inventory sync after import.** Variants are created with `DEFAULT_INVENTORY` (default 100) and never updated from Amazon stock changes. With dropship fulfilment this means the store can oversell when the upstream supplier goes out of stock — a daily stock-check sync is the next major task.
 - **Run Now button is not disabled during an active run** (UX only — the API still returns 409).
 - **Dashboard active-run detail does not auto-refresh.** Clicking an in-progress run loads its event log once; refresh the page to see new events. The `/api/runs/active` endpoint is wired but unused by the dashboard.
 - **Single-worker assumption.** `app.py` constructs all singletons at import time including a `BackgroundScheduler`. Running under multiple gunicorn/uvicorn workers would produce multiple schedulers all firing the same cron job concurrently.

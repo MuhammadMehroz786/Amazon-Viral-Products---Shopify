@@ -66,20 +66,14 @@ orchestrator = _build_pipeline(settings, db, IMG_DIR)
 
 
 def _run_in_background(*, trigger: RunTrigger) -> int:
-    """Start a run on a worker thread, return the run_id as soon as the
-    orchestrator has created the row."""
-    import time
+    """Create the run row up front, then execute the pipeline on a worker thread.
+    Returns the run_id immediately — no polling, no race with the thread."""
+    run_id = db.create_run(trigger=trigger)
     threading.Thread(
-        target=lambda: orchestrator.run(trigger=trigger),
+        target=lambda: orchestrator.run(trigger=trigger, run_id=run_id),
         daemon=True,
     ).start()
-    # Wait briefly for the orchestrator to create its run row, then return its id.
-    for _ in range(100):  # up to ~1s
-        ar = db.active_run()
-        if ar:
-            return ar.id
-        time.sleep(0.01)
-    raise RuntimeError("orchestrator failed to start a run within 1s")
+    return run_id
 
 
 def _scheduled_run() -> None:

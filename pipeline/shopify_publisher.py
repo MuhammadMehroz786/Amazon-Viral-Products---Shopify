@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +9,8 @@ import httpx
 from pipeline.apify_client import ApifyProduct
 from pipeline.openai_writer import ProductCopy
 from pipeline.openai_imager import GeneratedImages
+
+log = logging.getLogger(__name__)
 
 
 class ShopifyError(Exception):
@@ -40,6 +43,9 @@ class ShopifyPublisher:
         self._token: Optional[str] = None
         self._token_expires_at: float = 0.0  # unix epoch
         self._location_id: Optional[str] = None  # cached after first call
+        # title -> collection GID; "" sentinel means collections are unavailable
+        # (missing scope) so we don't re-query on every product.
+        self._collection_cache: dict[str, str] = {}
 
     # --- token management ---
     def _mint_token(self) -> None:
@@ -170,6 +176,12 @@ class ShopifyPublisher:
 
         base_price = product.price_amount or 0.0
         location_id = self._primary_location_id()
+        if len(product.variants) > self.SHOPIFY_VARIANT_LIMIT:
+            log.warning(
+                "asin %s has %d variants; truncating to Shopify's limit of %d "
+                "(variants beyond the cap are dropped in list order)",
+                product.asin, len(product.variants), self.SHOPIFY_VARIANT_LIMIT,
+            )
         out: list[dict] = []
         for v in product.variants[: self.SHOPIFY_VARIANT_LIMIT]:
             unit_price = (v.price if v.price is not None else base_price) * self.markup_multiplier
@@ -201,7 +213,10 @@ class ShopifyPublisher:
             "descriptionHtml": copy.description_html,
             "vendor": vendor,
             "productType": copy.product_type,
-            "status": "ACTIVE",
+            # Create as DRAFT; the product is promoted to ACTIVE only after variants,
+            # price and media have all succeeded. This prevents a broken half-built
+            # ACTIVE product (e.g. no variants = no add-to-cart) from being reachable.
+            "status": "DRAFT",
             "tags": copy.tags,
             "seo": {"title": copy.seo_title, "description": copy.seo_description},
         }
@@ -209,6 +224,76 @@ class ShopifyPublisher:
         self._check_user_errors(data, "productCreate")
         prod = data["productCreate"]["product"]
         return prod["id"], prod.get("handle")
+
+    def _set_active(self, product_gid: str) -> None:
+        """Flip a DRAFT product to ACTIVE once it is fully built."""
+        q = """mutation productUpdate($input: ProductInput!) {
+            productUpdate(input: $input) {
+                product { id status }
+                userErrors { field message }
+            }
+        }"""
+        data = self._gql(q, {"input": {"id": product_gid, "status": "ACTIVE"}})
+        self._check_user_errors(data, "productUpdate")
+
+    def _product_delete(self, product_gid: str) -> None:
+        """Best-effort delete of a half-built product after a publish failure.
+        Never raises — cleanup must not mask the original error."""
+        q = """mutation productDelete($input: ProductDeleteInput!) {
+            productDelete(input: $input) { deletedProductId userErrors { field message } }
+        }"""
+        try:
+            self._gql(q, {"input": {"id": product_gid}})
+        except ShopifyError as e:
+            log.warning("rollback productDelete failed for %s: %s", product_gid, e)
+
+    def _find_or_create_collection(self, title: str) -> Optional[str]:
+        """Return the GID of a custom collection named `title`, creating it if
+        absent. Caches results. Returns None (cached) if collections are
+        unavailable due to missing scope — publishing still proceeds."""
+        if not title:
+            return None
+        if title in self._collection_cache:
+            return self._collection_cache[title] or None
+        if "" in self._collection_cache:  # global "unavailable" sentinel
+            return None
+        q_find = """query findCollection($q: String!) {
+            collections(first: 1, query: $q) { edges { node { id title } } }
+        }"""
+        try:
+            data = self._gql(q_find, {"q": f"title:'{title}'"})
+        except ShopifyError as e:
+            if "ACCESS_DENIED" in str(e) or "Access denied" in str(e):
+                self._collection_cache[""] = ""  # disable collection assignment
+                return None
+            raise
+        edges = (data.get("collections") or {}).get("edges") or []
+        for edge in edges:
+            if edge["node"]["title"].lower() == title.lower():
+                gid = edge["node"]["id"]
+                self._collection_cache[title] = gid
+                return gid
+        # Not found — create it.
+        q_create = """mutation collectionCreate($input: CollectionInput!) {
+            collectionCreate(input: $input) {
+                collection { id }
+                userErrors { field message }
+            }
+        }"""
+        data = self._gql(q_create, {"input": {"title": title}})
+        self._check_user_errors(data, "collectionCreate")
+        gid = data["collectionCreate"]["collection"]["id"]
+        self._collection_cache[title] = gid
+        return gid
+
+    def _add_to_collection(self, product_gid: str, collection_gid: str) -> None:
+        q = """mutation collectionAddProducts($id: ID!, $productIds: [ID!]!) {
+            collectionAddProducts(id: $id, productIds: $productIds) {
+                userErrors { field message }
+            }
+        }"""
+        data = self._gql(q, {"id": collection_gid, "productIds": [product_gid]})
+        self._check_user_errors(data, "collectionAddProducts")
 
     def _options_create(self, product_gid: str, options: list[dict]) -> None:
         """Create product options on a Shopify product.
@@ -370,35 +455,50 @@ class ShopifyPublisher:
     # --- orchestration ---
     def publish(self, *, product: ApifyProduct, copy: ProductCopy,
                 images: GeneratedImages) -> PublishResult:
-        # NOTE (v1 limitation): no rollback on partial failure. If productCreate
-        # succeeds but a later step raises, the product is left in Shopify in a broken
-        # ACTIVE state (missing variants or wrong price). The orchestrator records the
-        # failure in run_events; manual cleanup may be required. A future task should
-        # add a productDelete on exception, or move productCreate to status=DRAFT and
-        # promote to ACTIVE only after every step succeeds.
-        # Vendor is hardcoded to "Generic" so the Amazon brand is never exposed
-        # to customers in the Shopify Vendor field, in addition to the brand-free
-        # rules enforced on the AI-generated title/description.
+        # The product is created as DRAFT and only promoted to ACTIVE after every
+        # build step succeeds. If any step raises, the draft is deleted so we never
+        # leave a broken half-built product behind (rollback). Vendor is hardcoded
+        # to "Generic" so the Amazon brand is never exposed in the Shopify Vendor
+        # field, alongside the brand-free rules on the AI title/description.
         gid, handle = self._product_create(copy, "Generic")
 
-        option_names = self._option_names(product)
-        if option_names:
-            self._options_create(gid, self._build_options_with_values(product))
-            self._variants_bulk_create(
-                gid, self._build_variant_inputs(product, option_names))
-        else:
-            # No Amazon variants: update the auto-created default variant with our price.
-            self._update_default_variant_price(gid, product)
+        try:
+            option_names = self._option_names(product)
+            if option_names:
+                self._options_create(gid, self._build_options_with_values(product))
+                self._variants_bulk_create(
+                    gid, self._build_variant_inputs(product, option_names))
+            else:
+                # No Amazon variants: update the auto-created default variant with our price.
+                self._update_default_variant_price(gid, product)
 
-        resource_urls: list[str] = []
-        for path in (images.hero_path, images.lifestyle_path):
-            if path is None:
-                continue
-            r = self._upload_image(path)
-            if r:
-                resource_urls.append(r)
-        if resource_urls:
-            self._attach_media(gid, resource_urls)
+            resource_urls: list[str] = []
+            for path in (images.hero_path, images.lifestyle_path):
+                if path is None:
+                    continue
+                r = self._upload_image(path)
+                if r:
+                    resource_urls.append(r)
+            if resource_urls:
+                self._attach_media(gid, resource_urls)
 
-        self._publish_to_online_store(gid)
+            # Assign to a collection matching product_type so the storefront has
+            # navigable structure. Best-effort: a collection failure must not fail
+            # the whole publish (the product is otherwise complete).
+            if copy.product_type:
+                try:
+                    coll_gid = self._find_or_create_collection(copy.product_type)
+                    if coll_gid:
+                        self._add_to_collection(gid, coll_gid)
+                except ShopifyError as e:
+                    log.warning("collection assignment failed for %s: %s",
+                                product.asin, e)
+
+            self._publish_to_online_store(gid)
+            # Final step: flip DRAFT -> ACTIVE now that the product is fully built.
+            self._set_active(gid)
+        except Exception:
+            self._product_delete(gid)
+            raise
+
         return PublishResult(shopify_product_gid=gid, shopify_handle=handle)

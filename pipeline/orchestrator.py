@@ -28,8 +28,11 @@ class Orchestrator:
     blocked_category_keywords: list[str] = field(default_factory=list)
     min_reviews: int = 100
 
-    def run(self, *, trigger: RunTrigger) -> int:
-        run_id = self.db.create_run(trigger=trigger)
+    def run(self, *, trigger: RunTrigger, run_id: int | None = None) -> int:
+        # Callers may pre-create the run row (so they have the id without racing
+        # the thread); otherwise we create it here.
+        if run_id is None:
+            run_id = self.db.create_run(trigger=trigger)
         log.info("Run %s started (trigger=%s)", run_id, trigger.value)
 
         # 1) Pool candidates from all source URLs

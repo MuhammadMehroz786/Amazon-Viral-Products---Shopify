@@ -63,21 +63,26 @@ def test_put_schedule_invalid_returns_400(client):
 
 
 def test_run_now_triggers_orchestrator(client):
-    """The endpoint launches the orchestrator on a thread and returns the
-    run_id created by the orchestrator's own create_run call."""
+    """The endpoint creates the run row up front, returns its id immediately,
+    and hands that run_id to the orchestrator on a worker thread (no polling)."""
     import app as app_mod
-    from models import RunTrigger
 
-    def fake_run(*, trigger):
-        # Mimic real orchestrator: create a run row so _run_in_background sees it.
-        rid = app_mod.db.create_run(trigger=trigger)
-        # Don't finish it — let the test see active_run() succeed.
-        return rid
+    captured = {}
+
+    def fake_run(*, trigger, run_id=None):
+        # The new contract: _run_in_background pre-creates the row and passes
+        # run_id in. The orchestrator must NOT create a second row.
+        captured["trigger"] = trigger
+        captured["run_id"] = run_id
+        return run_id
 
     app_mod.orchestrator.run = fake_run
     r = client.post("/api/run", headers=_auth_header())
     assert r.status_code == 202
-    assert isinstance(r.json()["run_id"], int)
+    rid = r.json()["run_id"]
+    assert isinstance(rid, int)
+    # The endpoint's pre-created row is the one passed to the orchestrator.
+    assert captured["run_id"] == rid
 
 
 def test_run_now_blocked_if_active(client):

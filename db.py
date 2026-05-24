@@ -68,6 +68,11 @@ class Database:
         c = sqlite3.connect(self.path)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys = ON")
+        # WAL lets the web thread read while the pipeline/scheduler threads write;
+        # busy_timeout makes a writer wait out a transient lock instead of raising
+        # "database is locked" immediately under the app's multi-thread model.
+        c.execute("PRAGMA journal_mode = WAL")
+        c.execute("PRAGMA busy_timeout = 5000")
         return c
 
     def init_schema(self) -> None:

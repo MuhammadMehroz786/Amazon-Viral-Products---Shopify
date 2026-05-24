@@ -21,7 +21,13 @@ class RunScheduler:
     def __init__(self, *, db: Database, run_callback: Callable[[], None]):
         self.db = db
         self.run_callback = run_callback
-        self.scheduler = BackgroundScheduler()
+        # misfire_grace_time=3600: if the process is down at the scheduled time
+        # (e.g. crash/redeploy near 03:00) and comes back within an hour, the daily
+        # job still fires instead of being silently skipped (default grace is 1s).
+        # Set as a job default so reschedule_job() inherits it too.
+        self.scheduler = BackgroundScheduler(
+            job_defaults={"misfire_grace_time": 3600, "coalesce": True},
+        )
 
     def start(self) -> None:
         cron = self.db.get_settings().schedule_cron

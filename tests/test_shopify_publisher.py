@@ -59,7 +59,20 @@ def test_publish_makes_expected_graphql_calls(settings, sample):
             return httpx.Response(200, json={"data": {"locations": {"edges": [
                 {"node": {"id": "gid://shopify/Location/1", "name": "Shop", "isActive": True}}
             ]}}})
-        if "productCreate" in body and "productOptionsCreate" not in body:
+        if "collections(first" in body:  # find-or-create lookup: report none found
+            return httpx.Response(200, json={"data": {"collections": {"edges": []}}})
+        if "collectionCreate" in body:
+            return httpx.Response(200, json={"data": {"collectionCreate": {
+                "collection": {"id": "gid://shopify/Collection/77"},
+                "userErrors": []}}})
+        if "collectionAddProducts" in body:
+            return httpx.Response(200, json={"data": {"collectionAddProducts": {
+                "userErrors": []}}})
+        if "mutation productUpdate" in body:  # DRAFT -> ACTIVE flip
+            return httpx.Response(200, json={"data": {"productUpdate": {
+                "product": {"id": "gid://shopify/Product/1", "status": "ACTIVE"},
+                "userErrors": []}}})
+        if "mutation productCreate(" in body:
             return httpx.Response(200, json={"data": {"productCreate": {
                 "product": {"id": "gid://shopify/Product/1", "handle": "acme-widget"},
                 "userErrors": []}}})
@@ -123,6 +136,50 @@ def test_publish_raises_on_user_errors(settings, sample):
         pub.publish(product=p, copy=copy, images=images)
 
 
+@respx.mock
+def test_publish_rolls_back_on_partial_failure(settings, sample):
+    """If a step after productCreate fails, the draft product is deleted and the
+    error propagates — no half-built ACTIVE product is left behind."""
+    p, copy, images = sample
+    token_url = f"https://{settings.shopify_store_domain}/admin/oauth/access_token"
+    respx.post(token_url).mock(return_value=httpx.Response(200, json={
+        "access_token": "shpat_minted", "scope": "write_products", "expires_in": 86400,
+    }))
+    gql_url = f"https://{settings.shopify_store_domain}/admin/api/{settings.shopify_api_version}/graphql.json"
+    seen: list[str] = []
+
+    def handler(request):
+        body = request.content.decode()
+        if "locations(first" in body:
+            return httpx.Response(200, json={"data": {"locations": {"edges": [
+                {"node": {"id": "gid://shopify/Location/1", "name": "Shop", "isActive": True}}]}}})
+        if "mutation productCreate(" in body:
+            seen.append("create")
+            return httpx.Response(200, json={"data": {"productCreate": {
+                "product": {"id": "gid://shopify/Product/5", "handle": "h"},
+                "userErrors": []}}})
+        if "productOptionsCreate" in body:
+            return httpx.Response(200, json={"data": {"productOptionsCreate": {"userErrors": []}}})
+        if "productVariantsBulkCreate" in body:  # force the failure here
+            seen.append("variants")
+            return httpx.Response(200, json={"data": {"productVariantsBulkCreate": {
+                "productVariants": [],
+                "userErrors": [{"field": ["variants"], "message": "boom"}]}}})
+        if "productDelete" in body:
+            seen.append("delete")
+            return httpx.Response(200, json={"data": {"productDelete": {
+                "deletedProductId": "gid://shopify/Product/5", "userErrors": []}}})
+        return httpx.Response(200, json={"data": {}})
+
+    respx.post(gql_url).mock(side_effect=handler)
+    pub = _publisher(settings)
+    with pytest.raises(ShopifyError):
+        pub.publish(product=p, copy=copy, images=images)
+    # Rollback must have fired, and no activation should have occurred.
+    assert "delete" in seen
+    assert "activate" not in seen
+
+
 def test_variant_price_applies_markup(settings, sample):
     p, copy, images = sample
     pub = _publisher(settings)  # markup defaults 30% -> 1.30
@@ -170,7 +227,20 @@ def test_publish_no_variants_updates_default_variant(settings, tmp_path):
             return httpx.Response(200, json={"data": {"locations": {"edges": [
                 {"node": {"id": "gid://shopify/Location/1", "name": "Shop", "isActive": True}}
             ]}}})
-        if "productCreate(" in body and "productOptionsCreate" not in body:
+        if "collections(first" in body:
+            return httpx.Response(200, json={"data": {"collections": {"edges": []}}})
+        if "collectionCreate" in body:
+            return httpx.Response(200, json={"data": {"collectionCreate": {
+                "collection": {"id": "gid://shopify/Collection/77"}, "userErrors": []}}})
+        if "collectionAddProducts" in body:
+            return httpx.Response(200, json={"data": {"collectionAddProducts": {
+                "userErrors": []}}})
+        if "mutation productUpdate" in body:  # DRAFT -> ACTIVE flip
+            seen.append("activate")
+            return httpx.Response(200, json={"data": {"productUpdate": {
+                "product": {"id": "gid://shopify/Product/9", "status": "ACTIVE"},
+                "userErrors": []}}})
+        if "mutation productCreate(" in body:
             seen.append("create")
             return httpx.Response(200, json={"data": {"productCreate": {
                 "product": {"id": "gid://shopify/Product/9", "handle": "single-widget"},
@@ -198,6 +268,9 @@ def test_publish_no_variants_updates_default_variant(settings, tmp_path):
     pub = _publisher(settings)
     pub.publish(product=p, copy=copy, images=images)
     assert "create" in seen and "getDefault" in seen and "update" in seen and "inventory" in seen
+    # Product must be promoted DRAFT -> ACTIVE only after the build steps.
+    assert "activate" in seen
+    assert seen.index("create") < seen.index("activate")
 
 
 @respx.mock
