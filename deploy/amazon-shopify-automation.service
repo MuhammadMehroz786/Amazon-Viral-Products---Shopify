@@ -1,0 +1,16 @@
+[Unit]
+Description=Amazon → Shopify Automation
+After=network.target
+
+[Service]
+Type=simple
+User=apps
+Group=apps
+WorkingDirectory=/opt/amazon-shopify-automation
+EnvironmentFile=/opt/amazon-shopify-automation/.env
+ExecStart=/opt/amazon-shopify-automation/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8090
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="flex items-center justify-between mb-4">
+  <h1 class="text-2xl font-bold">Amazon → Shopify Automation</h1>
+  <a href="/settings" class="text-sm text-slate-600 hover:underline">Settings &rarr;</a>
+</div>
+
+<section id="status" hx-get="/partials/status" hx-trigger="load, every 5s" hx-swap="innerHTML">
+  {% include "partials/status_strip.html" %}
+</section>
+
+<section class="my-6 p-4 bg-white border rounded">
+  <h2 class="font-semibold mb-2">Schedule (daily)</h2>
+  <form hx-put="/api/schedule" hx-ext="json-enc" hx-trigger="submit"
+        hx-swap="none" class="flex gap-2 items-end">
+    <label class="block">
+      <span class="text-sm text-slate-600">Cron expression</span>
+      <input name="schedule_cron" value="{{ schedule_cron }}"
+             class="border rounded px-2 py-1 w-64" />
+    </label>
+    <button class="bg-slate-900 text-white px-3 py-1 rounded">Save</button>
+  </form>
+  <p class="text-xs text-slate-500 mt-2">5-field cron. Default <code>0 3 * * *</code> = 3:00 AM daily.</p>
+</section>
+
+<section class="my-6 p-4 bg-white border rounded">
+  <button hx-post="/api/run" hx-swap="none"
+          class="bg-emerald-600 text-white px-4 py-2 rounded">▶ Run Now</button>
+</section>
+
+<section class="my-6">
+  <h2 class="font-semibold mb-2">Recent runs</h2>
+  <div class="bg-white border rounded divide-y">
+    {% for run in runs %}
+      {% include "partials/run_row.html" %}
+    {% else %}
+      <div class="p-4 text-slate-500">No runs yet.</div>
+    {% endfor %}
+  </div>
+</section>
+
+<script>
+  // Tiny shim so the cron form posts JSON to PUT /api/schedule
+  document.body.addEventListener('htmx:configRequest', e => {
+    if (e.detail.verb === 'put' && e.detail.path === '/api/schedule') {
+      e.detail.headers['Content-Type'] = 'application/json';
+      e.detail.parameters = JSON.stringify(e.detail.parameters);
+    }
+  });
+</script>
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block content %}
+<a href="/" class="text-sm text-slate-600 hover:underline">&larr; Back to dashboard</a>
+<h1 class="text-2xl font-bold mb-4 mt-2">Settings</h1>
+
+<div class="my-4 p-3 bg-rose-50 border border-rose-300 rounded text-rose-900 text-sm">
+  <strong>Plain HTTP warning:</strong> this dashboard is not using TLS. Anything you
+  type here travels over the network in clear text. Don't save credentials on
+  public WiFi. Add nginx + Let's Encrypt before exposing this dashboard to the
+  internet.
+</div>
+
+{% if saved_count %}
+<div class="my-4 p-3 bg-emerald-50 border border-emerald-300 rounded text-emerald-900 text-sm">
+  <strong>Saved {{ saved_count }} field(s).</strong>
+  Run this on the VPS to apply: <code class="px-1 bg-white border rounded">sudo systemctl restart amazon-shopify-automation</code>
+</div>
+{% endif %}
+
+<form method="post" action="/settings" class="space-y-6">
+  {% set category = namespace(current="") %}
+  {% for f in fields %}
+    {% if f.category != category.current %}
+      {% set category.current = f.category %}
+      <h2 class="font-semibold mt-6 mb-1 border-b">{{ f.category }}</h2>
+    {% endif %}
+    <div class="grid grid-cols-3 gap-3 items-center">
+      <label class="text-sm font-mono text-slate-700" for="{{ f.key }}">{{ f.key }}</label>
+      <input id="{{ f.key }}" name="{{ f.key }}"
+             type="{{ 'password' if f.is_secret else 'text' }}"
+             value="{{ f.shown_value }}"
+             placeholder="{{ f.placeholder }}"
+             autocomplete="off"
+             class="col-span-2 border rounded px-2 py-1 font-mono text-sm" />
+    </div>
+  {% endfor %}
+  <div class="flex gap-2 mt-6">
+    <button class="bg-slate-900 text-white px-4 py-2 rounded">Save</button>
+    <a href="/" class="px-4 py-2 rounded border">Cancel</a>
+  </div>
+</form>
+
+<p class="text-xs text-slate-500 mt-6">
+  Secrets (&bull;&bull;&bull;&bull; fields) are write-only: this page never displays existing values.
+  Leave a secret blank to keep its current value. Non-secret fields show their
+  current value and can be edited inline.
+</p>
+{% endblock %}

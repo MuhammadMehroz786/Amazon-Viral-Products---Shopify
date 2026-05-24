@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+data/data.db
+data/data.db-journal
+data/backups/
+static/images/*.png
+!static/images/.gitkeep
+.env
+.DS_Store

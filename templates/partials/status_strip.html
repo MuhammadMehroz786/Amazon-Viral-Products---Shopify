@@ -1,0 +1,11 @@
+<div class="flex items-center gap-4 p-3 bg-white border rounded">
+  <span class="font-medium">Status:</span>
+  {% if active_run %}
+    <span class="text-amber-600">● Running run #{{ active_run.id }}</span>
+  {% else %}
+    <span class="text-emerald-600">● Idle</span>
+  {% endif %}
+  <span class="text-slate-500 ml-auto">
+    Next run: {{ next_run or "not scheduled" }}
+  </span>
+</div>

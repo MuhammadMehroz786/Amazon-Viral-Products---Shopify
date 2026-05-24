@@ -1,0 +1,21 @@
+{% if run.error_message %}
+  <div class="my-2 p-2 bg-rose-50 border border-rose-200 rounded text-rose-800">
+    Error: {{ run.error_message }}
+  </div>
+{% endif %}
+<table class="w-full text-xs">
+  <thead><tr class="text-slate-500 text-left">
+    <th>time</th><th>asin</th><th>step</th><th>status</th><th>message</th>
+  </tr></thead>
+  <tbody>
+    {% for e in events %}
+      <tr class="border-t">
+        <td>{{ e.created_at.strftime('%H:%M:%S') if e.created_at else "" }}</td>
+        <td>{{ e.asin or "" }}</td>
+        <td>{{ e.step }}</td>
+        <td class="{% if e.status.value == 'ok' %}text-emerald-700{% elif e.status.value == 'error' %}text-rose-700{% else %}text-amber-700{% endif %}">{{ e.status.value }}</td>
+        <td class="truncate max-w-md">{{ e.message or "" }}</td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>

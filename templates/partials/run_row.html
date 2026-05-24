@@ -1,0 +1,13 @@
+<div class="p-3 flex items-center gap-3 cursor-pointer"
+     hx-get="/partials/runs/{{ run.id }}/detail" hx-target="#detail-{{ run.id }}" hx-swap="innerHTML">
+  <span class="font-mono text-sm w-12">#{{ run.id }}</span>
+  <span class="text-sm">{{ run.started_at.strftime('%Y-%m-%d %H:%M') if run.started_at else "" }}</span>
+  <span class="ml-3 text-sm
+    {% if run.status.value == 'completed' %}text-emerald-700
+    {% elif run.status.value == 'partial' %}text-amber-700
+    {% elif run.status.value == 'failed' %}text-rose-700
+    {% else %}text-slate-700{% endif %}">{{ run.status.value }}</span>
+  <span class="ml-3 text-sm text-slate-600">{{ run.products_imported }} imported</span>
+  <span class="ml-auto text-xs text-slate-400">{{ run.trigger.value }}</span>
+</div>
+<div id="detail-{{ run.id }}" class="px-3 pb-3 text-sm text-slate-700"></div>
